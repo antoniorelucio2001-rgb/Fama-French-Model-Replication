@@ -81,19 +81,29 @@ def grs(alpha, resid, f):
     return stat, stats.f.sf(stat, N, T - N - K)
 
 
-def model_summary(excess, factors, market):
-    """Table 5 style statistics for one model on one set of test portfolios."""
+def model_summary(excess, factors, market=None):
+    """Table 5 style statistics for one model on one set of test portfolios.
+
+    As in Fama and French (2015), r_i is portfolio i's average excess return minus the
+    cross-section average of the portfolios' average excess returns (not the market's).
+    A(a2c)/A(r2c) corrects the squared intercepts and squared deviations for sampling
+    error, as the paper does.
+    """
     table, E, d = time_series_regressions(excess, factors)
     a = table["alpha"].to_numpy()
-    # r_bar: portfolio mean excess return minus the market's mean excess return
-    r = (d[excess.columns].mean() - market.reindex(d.index).mean()).to_numpy()
+    X = d[excess.columns]
+    dev = X.sub(X.mean(axis=1), axis=0)          # month-by-month deviation from the cross-section mean
+    r = dev.mean().to_numpy()
+    se_r = (dev.std(ddof=1) / np.sqrt(len(d))).to_numpy()
+    se_a = table["se_alpha"].to_numpy()
     stat, p = grs(a, E, d[factors.columns].to_numpy())
     return table, {
         "GRS": stat, "p_GRS": p,
         "A|a|_pct": np.abs(a).mean() * 100,
         "A|a|/A|r|": np.abs(a).mean() / np.abs(r).mean(),
         "Aa2/Ar2": (a ** 2).mean() / (r ** 2).mean(),
-        "As2(a)/Aa2": (table["se_alpha"] ** 2).mean() / (a ** 2).mean(),
+        "Aa2c/Ar2c": ((a ** 2 - se_a ** 2).mean()) / ((r ** 2 - se_r ** 2).mean()),
+        "As2(a)/Aa2": (se_a ** 2).mean() / (a ** 2).mean(),
         "A_R2": table["R2"].mean(), "months": len(d), "N": excess.shape[1],
     }
 
