@@ -6,7 +6,7 @@ import pandas as pd
 import statsmodels.api as sm
 
 import run
-from ff5 import analysis, config, data
+from ff5 import analysis, config, data, paper_values
 
 IDX = pd.period_range("1963-07", "2026-09", freq="M")
 
@@ -63,5 +63,47 @@ def test_end_to_end(tmp_path):
                   rng.normal(0.8, 5, (len(IDX), k)))
     run.main(["--data-dir", str(cache), "--out", str(tmp_path / "out"), "--skip-vintage"])
     summary = pd.read_csv(tmp_path / "out" / "model_comparison.csv")
-    assert len(summary) == 2 * 2 * 6 * 3
+    assert len(summary) == 2 * 4 * 6 * 3          # original, post and two aligned windows
     assert summary.query("universe == 'us' and period == 'original'")["months"].eq(606).all()
+    aligned = summary[summary["period"].str.startswith("aligned")]
+    assert aligned.groupby("period")["months"].agg(["min", "max"]).eq([306, 306]).loc["aligned_hist"].all()
+    assert set(aligned.groupby("period")["months"].nunique()) == {1}
+    us = tmp_path / "out" / "us"
+    assert (us / "weakening_nw3.csv").exists() and (us / "weakening_nw12.csv").exists()
+    assert (us / "original_25_Size_BM_mean_excess.csv").exists()
+    assert not (us / "aligned_hist_25_Size_BM_FF5_regressions.csv").exists()
+
+
+def test_table5_statistics_follow_the_paper_definitions():
+    rng = np.random.default_rng(2)
+    f = pd.DataFrame(rng.normal(0.005, 0.04, (600, 3)), columns=list("xyz"))
+    y = pd.DataFrame(f.to_numpy() @ rng.normal(1, 0.2, (3, 10)) + rng.normal(0.003, 0.02, (600, 10)))
+    table, s = analysis.model_summary(y, f)
+    a = table["alpha"].to_numpy()
+    r = (y.mean() - y.mean().mean()).to_numpy()          # relative to the cross-section mean
+    assert np.isclose(s["A|a|/A|r|"], np.abs(a).mean() / np.abs(r).mean())
+    assert np.isclose(s["Aa2/Ar2"], (a ** 2).mean() / (r ** 2).mean())
+    # the sampling-error correction lowers the numerator, so it can only move the ratio
+    assert s["A(a2)/A(mu2)"] != s["Aa2/Ar2"]
+    # adjusted R2 equals statsmodels'
+    ref = sm.OLS(y[0], sm.add_constant(f)).fit()
+    assert np.isclose(table["adj_R2"][0], ref.rsquared_adj) and np.isclose(table["R2"][0], ref.rsquared)
+    assert s["A_adjR2"] < s["A_R2"]
+
+
+def test_weakening_adjusted_p_values():
+    rng = np.random.default_rng(3)
+    idx = pd.period_range("1990-07", "2020-12", freq="M")
+    f = pd.DataFrame(rng.normal(0.3, 3, (len(idx), 5)), index=idx, columns=config.FACTORS)
+    w = analysis.weakening(f, {"original": ("1990-07", "2010-12")})
+    assert len(w) == 10 and (w["p_BH"] >= w["p"] - 1e-12).all() and (w["p_Holm"] >= w["p_BH"] - 1e-12).all()
+    assert ((w["ci_low"] < w["change_pct"]) & (w["change_pct"] < w["ci_high"])).all()
+    assert w["n_post"].iloc[0] == 120 and w["n_original"].iloc[0] == 246
+
+
+def test_paper_values_shapes():
+    assert paper_values.TABLE5.shape == (18, 6) and paper_values.TABLE6.shape == (5, 13)
+    assert all(np.array(v).shape == (5, 5) for v in paper_values.TABLE1.values())
+    assert all(np.array(v).shape == (2, 4, 4) for v in paper_values.TABLE2.values())
+    c = paper_values.TABLE4_CORR
+    assert np.allclose(c, c.T) and np.allclose(np.diag(c), 1)

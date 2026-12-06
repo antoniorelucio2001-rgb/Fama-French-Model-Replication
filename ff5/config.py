@@ -26,7 +26,9 @@ UNIVERSES = {
             "32_Size_BM_Inv": "Developed_ex_US_32_Portfolios_ME_BE-ME_INV(TA)_2x4x4",
             "32_Size_OP_Inv": "Developed_ex_US_32_Portfolios_ME_INV(TA)_OP_2x4x4",
         },
-        # split matches the end of the Fama-French (2017) international sample
+        # starts when French's developed-market data begin (July 1990) and ends where the
+        # published Fama-French (2017) international sample ends (December 2015; the SSRN
+        # working paper says October 2015, see README)
         "periods": {"original": ("1990-07", "2015-12"), "post": ("2016-01", None)},
     },
 }
@@ -36,3 +38,14 @@ MODELS = {
     "FF4_noHML": ["Mkt-RF", "SMB", "RMW", "CMA"],
     "FF5": FACTORS,
 }
+
+# Aligned US vs developed ex-US windows. The recent window ends at the last month both
+# universes have (resolved by data.aligned_periods), so both cover the same months.
+ALIGNED_PERIODS = {"aligned_hist": ("1990-07", "2015-12"), "aligned_recent": ("2016-01", None)}
+
+# Statistical parameters
+NW_LAGS = 6               # Newey-West lags for the weakening tests (main specification)
+NW_LAGS_ROBUST = (3, 12)  # robustness checks
+ROLL_WINDOW = 60          # months, main rolling-premium window
+ROLL_WINDOW_ROBUST = 120  # months, robustness
+ALPHA = 0.05              # significance level; 10% is treated as marginal

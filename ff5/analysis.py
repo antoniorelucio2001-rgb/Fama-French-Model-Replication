@@ -3,8 +3,9 @@ import numpy as np
 import pandas as pd
 import statsmodels.api as sm
 from scipy import stats
+from statsmodels.stats.multitest import multipletests
 
-from .config import FACTORS
+from .config import FACTORS, NW_LAGS
 
 
 def build_factors(sorts):
@@ -66,6 +67,7 @@ def time_series_regressions(excess, factors):
         table[f"t_{name}"] = B[i] / se[i]
     table["se_alpha"] = se[0]
     table["R2"] = 1 - (E ** 2).sum(0) / ((Y - Y.mean(0)) ** 2).sum(0)
+    table["adj_R2"] = 1 - (1 - table["R2"]) * (len(d) - 1) / (len(d) - X.shape[1])
     return table, E, d
 
 
@@ -81,20 +83,37 @@ def grs(alpha, resid, f):
     return stat, stats.f.sf(stat, N, T - N - K)
 
 
-def model_summary(excess, factors, market):
-    """Table 5 style statistics for one model on one set of test portfolios."""
+def mean_excess(excess):
+    """Average monthly excess return (percent) of each portfolio and its t-statistic."""
+    d = excess.dropna()
+    return pd.DataFrame({"mean_pct": d.mean() * 100,
+                         "t": d.mean() / (d.std() / np.sqrt(len(d)))})
+
+
+def model_summary(excess, factors):
+    """Table 5 statistics (Fama and French 2015) for one model on one set of portfolios.
+
+    r_i is portfolio i's average excess return minus the cross-section average of those
+    averages. A(a2)/A(mu2) corrects the squared intercepts and squared r_i for sampling
+    error: a_i^2 - se(a_i)^2 and r_i^2 - se(r_i)^2, where se(r_i) is the standard error of
+    the average of R_it minus the month-t cross-section mean.
+    """
     table, E, d = time_series_regressions(excess, factors)
-    a = table["alpha"].to_numpy()
-    # r_bar: portfolio mean excess return minus the market's mean excess return
-    r = (d[excess.columns].mean() - market.reindex(d.index).mean()).to_numpy()
+    T = len(d)
+    a, se_a = table["alpha"].to_numpy(), table["se_alpha"].to_numpy()
+    R = d[excess.columns]
+    r = (R.mean() - R.mean().mean()).to_numpy()
+    se_r = R.sub(R.mean(axis=1), axis=0).std().to_numpy() / np.sqrt(T)
     stat, p = grs(a, E, d[factors.columns].to_numpy())
     return table, {
         "GRS": stat, "p_GRS": p,
         "A|a|_pct": np.abs(a).mean() * 100,
         "A|a|/A|r|": np.abs(a).mean() / np.abs(r).mean(),
-        "Aa2/Ar2": (a ** 2).mean() / (r ** 2).mean(),
-        "As2(a)/Aa2": (table["se_alpha"] ** 2).mean() / (a ** 2).mean(),
-        "A_R2": table["R2"].mean(), "months": len(d), "N": excess.shape[1],
+        "A(a2)/A(mu2)": (a ** 2 - se_a ** 2).mean() / (r ** 2 - se_r ** 2).mean(),
+        "Aa2/Ar2": (a ** 2).mean() / (r ** 2).mean(),            # without the correction
+        "As2(a)/Aa2": (se_a ** 2).mean() / (a ** 2).mean(),
+        "A_R2": table["R2"].mean(), "A_adjR2": table["adj_R2"].mean(),
+        "months": T, "N": excess.shape[1],
     }
 
 
@@ -106,17 +125,28 @@ def _shift(y, X, post, lags):
     for c in X.columns.drop(["const", "post"]):
         X[f"{c}_x_post"] = X[c] * post   # let loadings differ across periods
     r = sm.OLS(y, X).fit(cov_type="HAC", cov_kwds={"maxlags": lags})
-    return r.params["post"] * 100, r.tvalues["post"], r.pvalues["post"]
+    lo, hi = r.conf_int().loc["post"] * 100
+    return r.params["post"] * 100, r.tvalues["post"], r.pvalues["post"], lo, hi
 
 
-def weakening(f, periods, lags=6):
-    """Did each premium, and each spanning alpha, change after the original sample?"""
+def weakening(f, periods, lags=NW_LAGS):
+    """Did each premium, and each spanning alpha, change after the original sample?
+
+    The ten tests (five factors x premium and spanning alpha) form one family per universe.
+    p_BH and p_Holm adjust the raw p-value over that family; they are robustness only.
+    """
     start, end = periods["original"]
     d = f.loc[start:, FACTORS].dropna()
     post = pd.Series((d.index > pd.Period(end, "M")).astype(float), d.index)
     rows = []
     for y in FACTORS:
         for label, X in (("premium", d[[]]), ("spanning_alpha", d.drop(columns=y))):
-            change, t, p = _shift(d[y], X, post, lags)
-            rows.append({"factor": y, "measure": label, "change_pct": change, "t": t, "p": p})
-    return pd.DataFrame(rows)
+            change, t, p, lo, hi = _shift(d[y], X, post, lags)
+            rows.append({"factor": y, "measure": label, "change_pct": change, "t": t, "p": p,
+                         "ci_low": lo, "ci_high": hi})
+    out = pd.DataFrame(rows)
+    out["p_BH"] = multipletests(out["p"], method="fdr_bh")[1]
+    out["p_Holm"] = multipletests(out["p"], method="holm")[1]
+    out["n_original"], out["n_post"] = int((post == 0).sum()), int((post == 1).sum())
+    out["nw_lags"] = lags
+    return out

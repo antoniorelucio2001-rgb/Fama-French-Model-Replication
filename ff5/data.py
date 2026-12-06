@@ -57,3 +57,9 @@ def parse(text):
 def load(name, data_dir="data", **kw):
     with zipfile.ZipFile(fetch(name, data_dir, **kw)) as z:
         return parse(io.TextIOWrapper(z.open(z.namelist()[0]), encoding="latin-1").read())
+
+
+def aligned_periods(universes, aligned, data_dir="data"):
+    """Resolve the aligned windows; an open end becomes the last month every universe has."""
+    last = min(load(u["factors"], data_dir).index[-1] for u in universes.values())
+    return {k: (start, str(last) if end is None else end) for k, (start, end) in aligned.items()}
